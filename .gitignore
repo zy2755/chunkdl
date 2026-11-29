@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.spec
+build/
+
+# 下载产物与断点
+downloads/
+*.parts/
+*.tmp
+
+# 测试数据（跑测试时自动生成 120MB 文件）
+_testdata/
+
+# IDE
+.idea/
+.vscode/

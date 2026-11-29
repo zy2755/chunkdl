@@ -1,0 +1,12 @@
+# 统一换行符，避免 Windows 上 clone 下来 bat 变成 LF 后跑不起来
+* text=auto
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.txt text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+
+*.exe binary
+*.ico binary
+*.bin binary

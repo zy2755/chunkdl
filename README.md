@@ -21,7 +21,10 @@ python chunkdl.py https://example.com/big.zip -t 8
 
 ### 方式一：下载 exe，双击即用（不用装 Python）
 
-[**点这里下载 一键下载.exe**](https://github.com/zy2755/chunkdl/releases/download/v1.0.0/%E4%B8%80%E9%94%AE%E4%B8%8B%E8%BD%BD.exe)（约 9 MB，Windows 64 位，也可以去 [Releases](https://github.com/zy2755/chunkdl/releases) 页挑版本）
+[**点这里下载 一键下载.exe**](https://github.com/zy2755/chunkdl/releases/download/v1.0.0/chunkdl.exe)（约 9 MB，Windows 64 位）
+
+> 下载下来的文件名是 `chunkdl.exe`，双击它就是这个「一键下载」。
+> 也可以去 [Releases](https://github.com/zy2755/chunkdl/releases) 页挑版本，或者直接 clone 仓库用 `dist/一键下载.exe`。
 
 1. 双击，粘贴链接，回车
 2. 线程数直接回车就是 8

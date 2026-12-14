@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 *.spec
 build/
+_build_gui/
+_build_cli/
 
 # 下载产物与断点
 downloads/

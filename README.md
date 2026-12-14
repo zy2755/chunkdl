@@ -19,28 +19,31 @@ python chunkdl.py https://example.com/big.zip -t 8
 
 ## 快速开始
 
-### 方式一：下载 exe，双击即用（不用装 Python）
+### 方式一：图形界面版，拖上去就下（推荐，不用装 Python）
 
-[**点这里下载 一键下载.exe**](https://github.com/zy2755/chunkdl/releases/download/v1.0.0/chunkdl.exe)（约 9 MB，Windows 64 位）
+[**点这里下载 chunkdl.exe**](https://github.com/zy2755/chunkdl/releases/download/v1.1.0/chunkdl.exe)（约 12 MB，Windows 64 位）
+
+双击打开一个窗口，把下载链接拖进去（或粘贴到输入框回车），剩下就是看进度条走。
+
+- 多任务排队，每个任务独立进度和速度
+- 随时暂停 / 继续 / 删除，断了接着下
+- **窗口已经开着时再拖链接进去，会自动加进列表**，不会开第二个窗口
+- 没有黑窗口，也不会下完弹一个命令行等你按回车
 
 > 下载下来的文件名是 `chunkdl.exe`，双击它就是这个「一键下载」。
-> 也可以去 [Releases](https://github.com/zy2755/chunkdl/releases) 页挑版本，或者直接 clone 仓库用 `dist/一键下载.exe`。
+> 也可以去 [Releases](https://github.com/zy2755/chunkdl/releases) 挑版本，或 clone 仓库后直接用 `dist/一键下载.exe`。
+>
+> PyInstaller 打的单文件程序偶尔会被杀软误报（它会把自己解压到临时目录再跑）。不放心就用方式二，那是纯文本源码，随便看。
 
-1. 双击，粘贴链接，回车
-2. 线程数直接回车就是 8
-3. 文件落在同目录的 `downloads\` 里
+### 方式二：双击 `一键下载.bat`（命令行版，需要 Python 3.7+）
 
-也可以把链接直接拖到 exe 图标上，一步开下。
-
-> PyInstaller 打的单文件程序偶尔会被杀软误报（因为它会把自己解压到临时目录再跑）。不放心就用方式二，那边只有两个纯文本文件，代码随便看。
-
-### 方式二：双击 `一键下载.bat`（需要 Python 3.7+）
+适合只想下个文件、不想开窗口的场景。进度打在控制台里，看得到每片下了多少。
 
 1. 电脑上要有 Python（`python --version` 能打印版本号就行）
-2. 双击 `一键下载.bat`，或者在文件夹里 `python chunkdl.py <链接>`
+2. 双击 `一键下载.bat`，或者 `python chunkdl.py <链接>`
 3. 把链接拖到 bat 图标上能跳过粘贴这一步
 
-没装 Python 的话 bat 会提示你去哪下载，并提醒你勾选 `Add python.exe to PATH`。
+没装 Python 的话 bat 会提示你去哪下载，并提醒勾选 `Add python.exe to PATH`。
 
 ### 方式三：命令行
 
@@ -123,13 +126,19 @@ Windows 上判断进程存活不能用 `os.kill()`（那是 `TerminateProcess` �
 
 ```
 chunkdl/
-├── chunkdl.py          下载器本体（零依赖，~1700 行）
-├── 一键下载.bat        Windows 双击入口，带 Python 检测
+├── chunkdl.py          下载引擎本体（零依赖，~1700 行）
+├── 一键下载.bat        Windows 命令行入口，带 Python 检测
 ├── 使用说明.txt        给不熟悉命令行的人看的白话说明
+├── gui/                图形界面版（tkinter，零第三方依赖）
+│   ├── app.py          窗口与交互
+│   ├── engine.py       把 chunkdl.py 包成可暂停/可排队的任务对象
+│   ├── ipc.py          单实例、收件箱、宿主通信
+│   ├── store.py        设置与任务列表落盘（%APPDATA%\XiaomuDL）
+│   └── theme.py        配色与 DPI 适配
 ├── test_server.py      本地测试服务器（模拟 Range 缺失、限流、断连、重定向）
 ├── run_tests.py        自动化测试（8 个用例 / 18 条断言）
 └── dist/
-    └── 一键下载.exe    PyInstaller 打包的免安装版
+    └── 一键下载.exe    界面版打包产物
 ```
 
 ## 跑测试
@@ -174,10 +183,25 @@ python run_tests.py t5     # 只跑第 5 个用例
 
 ## 自己打包 exe
 
+命令行版（体积小，9 MB 左右）：
+
 ```bash
 pip install pyinstaller
 pyinstaller --onefile --console --name 一键下载 --icon gui/app.ico chunkdl.py
 ```
+
+图形界面版（12 MB 左右），有两个坑必须避开：
+
+```bash
+pyinstaller --onefile --windowed --name 一键下载 --icon gui/app.ico ^
+  --paths gui --paths . ^
+  --hidden-import chunkdl ^
+  --add-data "gui/app.ico;." --add-data "chunkdl.py;." ^
+  gui/app.py
+```
+
+1. **必须用带 tkinter 的完整版 Python**。微软商店的精简版、uv 装的瘦身版、以及某些工具自带的嵌入式解释器都不含 tkinter，打出来的 exe 一启动就报 `No module named 'tkinter'`。先 `python -c "import tkinter"` 确认一下。
+2. **必须加 `--hidden-import chunkdl` 和 `--add-data chunkdl.py`**。界面版是在运行时用 `importlib` 从文件加载 `chunkdl.py` 的，PyInstaller 的静态分析看不到这个依赖，不显式声明的话，exe 能开窗但一下载就报 `No module named 'http'`。
 
 ## 说明
 

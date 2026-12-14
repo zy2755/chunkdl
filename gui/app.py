@@ -34,6 +34,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import webbrowser
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -336,10 +337,16 @@ class TaskRow(tk.Frame):
         self.lbl_meta.configure(text=meta, fg=fg)
 
         # 按钮：已完成的行只需要「打开」，主按钮让位（否则会出现两个"打开"）
+        # 「站点验证页」这种失败重试一万次也没用，主按钮让位给「浏览器下载」
+        blocked = task.status == ERROR and getattr(task, "blocked", False)
         if task.status == DONE:
             self.btn_main.grid_remove()
             self.btn_open.grid()
             self.btn_open.set_text("打开")
+        elif blocked:
+            self.btn_main.grid_remove()
+            self.btn_open.grid()
+            self.btn_open.set_text("浏览器下载")
         else:
             self.btn_main.grid()
             self.btn_open.grid()
@@ -353,7 +360,7 @@ class TaskRow(tk.Frame):
                 self.btn_main.set_text("继续" if task.status == PAUSED else "重试")
                 self.btn_main.set_enabled(True)
 
-        self.btn_open.set_enabled(bool(task.path) and os.path.exists(task.path))
+        self.btn_open.set_enabled(blocked or (bool(task.path) and os.path.exists(task.path)))
 
     def _status_text(self, task: Task):
         pal = self.app.pal
@@ -375,6 +382,8 @@ class TaskRow(tk.Frame):
                 when = f" · {time.strftime('%m-%d %H:%M', time.localtime(task.finished_at))}"
             return f"已完成 · {human(task.total)}{when}", pal.ok
         if st == ERROR:
+            if getattr(task, "blocked", False):
+                return "站点有验证（滑块/人机验证），点右边「浏览器下载」", pal.err
             msg = (task.error or "未知错误").replace("\n", " ")
             if len(msg) > 64:
                 msg = msg[:64] + "…"
@@ -405,6 +414,13 @@ class TaskRow(tk.Frame):
 
     def _on_open(self):
         path = self.task.path
+        # 被站点验证页挡住的任务：没有文件可开，直接把它丢给浏览器去过验证
+        if self.task.status == ERROR and getattr(self.task, "blocked", False):
+            try:
+                webbrowser.open(self.task.url)
+            except Exception as exc:                 # noqa: BLE001
+                messagebox.showerror("打不开浏览器", str(exc), parent=self.app.root)
+            return
         if path and os.path.exists(path):
             try:
                 os.startfile(path)                   # noqa: S606

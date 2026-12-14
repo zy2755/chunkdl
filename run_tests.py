@@ -12,6 +12,7 @@ run_tests.py —— chunkdl.py 的自动化测试
   6. 302 重定向跟随
   7. 带请求头的下载
   8. 计划失效自动重规划（远端文件变小）
+  9. 站点返回验证页 / 空响应时明确失败（不能存成假文件）
 """
 
 import hashlib
@@ -256,8 +257,40 @@ def t8_replan():
     report("残留的 part_77 已被删除", not (parts / "part_77").exists())
 
 
+def t9_blocked():
+    """
+    站点返回验证页 / 空响应 —— 必须明确失败，绝不能存成一个「假文件」再报成功。
+
+    回归背景（2026-12-14，机械革命驱动站）：服务端对 HEAD 老实返回真文件大小，
+    对真正的 GET 却回 200 + text/html 的滑块验证页（chunked，没有 Content-Length）。
+    探测因此拿不到大小 → 走纯流式 → 旧代码不做任何内容校验，
+    把这张 10KB 的网页存成了 JLkzzxSetup.zip，界面显示「已完成 · 0 B」。
+    """
+    print("\n[9] 验证页 / 空响应 → 明确失败", flush=True)
+
+    dest = OUT / "t9.bin"
+    clean(dest, Path(str(dest) + ".tmp"), Path(str(dest) + ".parts"))
+    r = run([f"{BASE}/waf", "-o", str(dest)], timeout=300)
+    out = r.stdout + r.stderr
+    report("验证页不会被存成文件",
+           r.returncode != 0 and not dest.exists(),
+           f"rc={r.returncode} 文件存在={dest.exists()}")
+    report("报错说明了是验证页/防护页",
+           "验证" in out or "防护" in out,
+           [l.strip() for l in out.splitlines() if "验证" in l][:1])
+    report("没留下空的 .parts 目录",
+           not Path(str(dest) + ".parts").exists())
+
+    dest2 = OUT / "t9b.bin"
+    clean(dest2, Path(str(dest2) + ".tmp"), Path(str(dest2) + ".parts"))
+    r2 = run([f"{BASE}/empty", "-o", str(dest2)], timeout=300)
+    report("0 字节响应不会被当成下载完成",
+           r2.returncode != 0 and not dest2.exists(),
+           f"rc={r2.returncode} 文件存在={dest2.exists()}")
+
+
 TESTS = [t1_normal, t2_resume, t3_norange, t4_nolength,
-         t5_flaky, t6_redirect, t7_headers, t8_replan]
+         t5_flaky, t6_redirect, t7_headers, t8_replan, t9_blocked]
 
 
 def main():

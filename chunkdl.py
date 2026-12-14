@@ -324,6 +324,82 @@ class _RetryableError(Exception):
     pass
 
 
+class BlockedPageError(RuntimeError):
+    """
+    服务器回的是「网页」而不是文件 —— 通常是站点的防护页 / 人机验证页
+    （阿里云 WAF 的滑块、Cloudflare 的 Just a moment、Imperva 的 Access Denied…）。
+
+    单列一个异常类型，是为了让上层（gui/engine.py）能区别于普通网络错误：
+    这种错误重试一万次也没用，得靠浏览器去过验证。
+    """
+    pass
+
+
+# 防护页的特征串（一律小写比对）。宁可少列也别乱列 ——
+# 命中前提是「本来要下二进制文件，却收到了 HTML」，所以误判面很窄。
+_BLOCK_MARKERS = (
+    "page verification",        # 阿里云 WAF（实测：机械革命驱动站 2026-12-14）
+    "acw_sc__v2",               # 阿里云 WAF 的 cookie 名
+    "waf_is_mobile",            # 阿里云 WAF 脚本特征
+    "denied by custom_acl",     # Tengine 的 ACL 拒绝
+    "just a moment",            # Cloudflare
+    "cf-browser-verification",  # Cloudflare
+    "attention required",       # Cloudflare 1020
+    "access denied",            # Imperva / Akamai
+    "captcha",                  # 通用人机验证
+    "geetest",                  # 极验滑块
+    "滑动验证",
+    "安全验证",
+    "人机验证",
+)
+
+# 这些后缀本来就是文本/网页，收到 HTML 不算异常（用户可能真的在下 html）
+_TEXT_SUFFIXES = {
+    ".html", ".htm", ".xhtml", ".txt", ".json", ".xml", ".css",
+    ".js", ".mjs", ".md", ".csv", ".svg", ".php", ".asp", ".aspx",
+    ".jsp", ".rss", ".atom", ".yaml", ".yml", ".tsv",
+}
+
+
+def _sniff_blocked(head: bytes, content_type: str, dest: Path) -> str:
+    """
+    判断「刚下到的这点内容」是不是防护页。返回命中的特征串，空串表示正常。
+
+    为什么要在下载中途做这件事：这类站点对 HEAD 是诚实的（返回真文件大小、
+    Accept-Ranges: bytes），只有真正的 GET 才被拦，而且拦下来的是
+    ``200 OK + text/html`` —— 状态码完全合法。不认内容，就会把一张
+    "请拖动滑块" 的网页当成 .zip 存下来，还报告下载成功。
+    """
+    if not head:
+        return ""
+    if dest.suffix.lower() in _TEXT_SUFFIXES:
+        return ""                       # 用户本来就在下文本，不做判定
+
+    ctype = (content_type or "").lower()
+    # 按 UTF-8 宽松解码：防护页都是 UTF-8/ASCII，真正的二进制文件解出来是乱码也不影响判断
+    text = head.decode("utf-8", "replace")
+    low = text.lower()
+    head_low = low[:4096]
+
+    looks_html = (
+        "html" in ctype
+        or head_low.lstrip()[:15].startswith("<!doctype html")
+        or "<html" in head_low
+        or "<script" in head_low
+        or "<title" in head_low
+    )
+    if not looks_html:
+        return ""
+
+    for marker in _BLOCK_MARKERS:
+        if marker in low:
+            return marker
+    # 没有特征串，但「要二进制、给网页」本身就可疑（多半是错误页 / 登录页）
+    if "html" in ctype:
+        return "text/html"
+    return ""
+
+
 def _is_throttle(code: int) -> bool:
     """
     这个码是不是「服务端暂时不想理我」（限流 / 风控）—— 是就该退避重试。
@@ -1080,6 +1156,8 @@ class ChunkWorker:
 
         with resp:
             code = resp.status
+            ctype = (resp.headers.get("Content-Type")
+                     or resp.headers.get("content-type") or "")
 
             # ---- 校验 1：状态码 ----
             if code == 206:
@@ -1147,6 +1225,20 @@ class ChunkWorker:
             # ---- 校验 3：短读检查 ----
             final_len = part.stat().st_size
             if final_len != expect_len:
+                # 短读有两种可能：网络截断（该重试），或者服务端发了拦截页（重试无用）。
+                # 先认内容，再决定用哪种异常 —— 否则用户只会看到「分片 0 重试 2 次后仍失败」。
+                try:
+                    with open(part, "rb") as f:
+                        head = f.read(8192)
+                except OSError:
+                    head = b""
+                hit = _sniff_blocked(head, ctype, self.meta.save_path)
+                if hit:
+                    raise BlockedPageError(
+                        f"站点返回的是验证网页而不是文件（命中「{hit}」）。"
+                        f"这类站点要在浏览器里过一下人机验证才能下 —— "
+                        f"用浏览器打开这个链接即可。"
+                    )
                 raise _RetryableError(
                     f"分片短读：期望 {expect_len} 字节，实际 {final_len} 字节"
                 )
@@ -1212,6 +1304,8 @@ def _stream_once(url: str, headers: Dict[str, str], dest: Path,
 
     downloaded = 0
     last_print = 0.0
+    ctype = (resp.headers.get("Content-Type")
+             or resp.headers.get("content-type") or "")
     try:
         with resp, open(tmp, "wb") as f:
             while True:
@@ -1245,10 +1339,38 @@ def _stream_once(url: str, headers: Dict[str, str], dest: Path,
         _unlink_forgiving(tmp)
         raise
 
+    # ---- 内容校验（1/2）：空响应 ----
+    # total 未知时这里是唯一能兜住「什么都没下到」的地方：
+    # 没有它，一个 0 字节的响应会被改名成正式文件，然后报「下载完成」。
+    got = tmp.stat().st_size
+    if got == 0:
+        _unlink_forgiving(tmp)
+        print()
+        raise RuntimeError(
+            f"服务器返回了空响应（0 字节，Content-Type={ctype or '未提供'}）。"
+            f"可能是被站点拦截、链接已失效，或需要带上 Cookie/Referer。"
+        )
+
+    # ---- 内容校验（2/2）：是不是防护页 ----
+    # 站点回 200 + text/html 把人机验证页当文件发过来时，状态码和长度都"合法"，
+    # 只有看内容才能识破。见 _sniff_blocked 的说明。
+    try:
+        with open(tmp, "rb") as f:
+            head = f.read(8192)
+    except OSError:
+        head = b""
+    hit = _sniff_blocked(head, ctype, dest)
+    if hit:
+        _unlink_forgiving(tmp)
+        print()
+        raise BlockedPageError(
+            f"站点返回的是验证网页而不是文件（命中「{hit}」）。"
+            f"这类站点要在浏览器里过一下人机验证才能下 —— 用浏览器打开这个链接即可。"
+        )
+
     # 大小校验（对标 XTool 的 "下载文件大小不匹配"）
     # 注意：Content-Length 是「压缩后」的大小，所以有 Content-Encoding 时不能比。
-    if total is not None and tmp.stat().st_size != total:
-        got = tmp.stat().st_size
+    if total is not None and got != total:
         _unlink_forgiving(tmp)
         # 长度不符更像「传输被截断」，值得重试一次
         raise _RetryableError(f"下载文件大小不匹配：期望 {total}，实际 {got}")
@@ -1421,6 +1543,11 @@ class Downloader:
             except Cancel:
                 log("\n已停止。")
                 return 130
+            except BlockedPageError:
+                # 一个字都没下到（收到的是验证网页），把空的分片目录清掉，
+                # 免得用户在下拉文件夹里看见一个莫名的 xxx.zip.parts
+                self.meta.cleanup()
+                raise
             log(f"完成 → {self.dest}（{human(self.dest.stat().st_size)}）")
             return 0
 

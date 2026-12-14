@@ -258,6 +258,7 @@ class Task:
     speed: float = 0.0
     error: str = ""
     single_stream: bool = False
+    blocked: bool = False          # 站点返回验证页（需要浏览器过验证）
     added_at: float = field(default_factory=time.time)
     finished_at: float = 0.0
 
@@ -317,6 +318,7 @@ class Task:
             "threads": self.threads, "headers": self.headers,
             "title": self.title, "path": self.path, "status": self.status,
             "total": self.total, "done": self.done, "error": self.error,
+            "blocked": self.blocked,
             "added_at": self.added_at, "finished_at": self.finished_at,
         }
 
@@ -338,6 +340,7 @@ class Task:
             total=int(d.get("total") or 0),
             done=int(d.get("done") or 0),
             error=d.get("error") or "",
+            blocked=bool(d.get("blocked")),
             added_at=float(d.get("added_at") or time.time()),
             finished_at=float(d.get("finished_at") or 0),
         )
@@ -672,7 +675,15 @@ class TaskManager:
                 return
             if rc == 0:
                 with task.lock:
+                    # total 未知（服务端没给 Content-Length）时，用落盘文件的真实大小。
+                    # 否则界面会显示「已完成 · 0 B」—— 明明下到手了，看着却像什么都没下到。
+                    if not task.total:
+                        try:
+                            task.total = os.path.getsize(task.path)
+                        except OSError:
+                            pass
                     task.done = task.total or task.done
+                    task.blocked = False
                     task.speed = 0.0
                     task.finished_at = time.time()
                 task.set_status(DONE)
@@ -692,7 +703,15 @@ class TaskManager:
             if task.removed:
                 return
             task.set_status(ERROR)
-            task.error = f"{type(exc).__name__}: {exc}"
+            name = type(exc).__name__
+            if name == "BlockedPageError":
+                # chunkdl 是运行时动态加载的独立模块副本，类型对象对不上，
+                # 按类名判断最稳。这类错误重试没用 —— 界面会给「浏览器下载」的出路。
+                task.blocked = True
+                task.error = str(exc)
+            else:
+                task.blocked = False
+                task.error = f"{name}: {exc}"
             task.push_log(f"异常：{task.error}")
         finally:
             task.dl = None

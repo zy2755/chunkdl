@@ -10,6 +10,9 @@ test_server.py —— 本地测试服务器，用来验证 chunkdl.py
   /flaky          前 N 次请求故意断开 / 返回 500 —— 测重试与断点
   /slow           限速，方便中途 Ctrl+C 测断点续传
   /redirect       302 跳转到 /file —— 测重定向跟随
+  /waf            返回「人机验证页」（200 + text/html，无 Content-Length）
+                  —— 测防护页识别：这种响应绝不能算下载成功
+  /empty          200 但响应体为空 —— 测空响应识别
 """
 
 import os
@@ -23,6 +26,17 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_testdata")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 BIG = os.path.join(DATA_DIR, "big.bin")
+
+# /waf 用的验证页：结构照着阿里云 WAF 的滑块页抄，关键是含
+# 「Page Verification」「acw_sc__v2」这些特征串，且看起来就是个网页
+WAF_PAGE = """<!DOCTYPE html><html><head><meta charset="UTF-8">\
+<title>Page Verification</title><meta name="viewport" content="width=device-width">\
+<style>body{margin:0;background:#fff}</style><script type="text/javascript">\
+void 0===window.console&&(console={log:function(){}}),\
+window._waf_is_mobile=!1,function(i){return i}(1);\
+function setCookie(){document.cookie="acw_sc__v2=abc123;path=/"}setCookie();\
+</script></head><body><div class="captcha-wrap"><p>请拖动滑块完成验证</p>\
+<div class="slider"></div></div></body></html>"""
 
 # flaky 端点的计数器：前 3 次请求故意失败
 _flaky_lock = threading.Lock()
@@ -154,6 +168,29 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(b"%x\r\n" % len(buf) + buf + b"\r\n")
                     time.sleep(0.002)
             self.wfile.write(b"0\r\n\r\n")
+            return
+
+        if path == "/waf":
+            # 复刻阿里云 WAF 的滑块验证页（机械革命驱动站 2026-12-14 实测形态）：
+            # 200 + text/html + chunked、没有 Content-Length。
+            # 状态码完全合法，只有看内容才知道这不是文件。
+            body = WAF_PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for i in range(0, len(body), 2048):
+                piece = body[i:i + 2048]
+                self.wfile.write(b"%x\r\n" % len(piece) + piece + b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+            return
+
+        if path == "/empty":
+            # 200 + Content-Length: 0 —— 「什么都没下到」却被当成成功的那种情况
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         if path == "/flaky":
